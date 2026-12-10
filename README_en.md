@@ -6,11 +6,34 @@ Given a natural-language sentence and a video that arrives frame by frame,
 segment the objects the sentence refers to on every frame, without access to
 future frames.
 
-**Status:** work in progress. The repository holds a training-free baseline and
-the tools to evaluate and inspect it. Accumulating evidence over time, filtering
-what the tracker remembers and correcting mistakes are not implemented yet.
+**Status:** work in progress. The repository holds two systems:
 
-## How the baseline works
+- **The online system** (new): SAM 3 follows every object of the referred kind; Sa2VA,
+  a model trained for referring segmentation, judges again and again, on frames already
+  seen, which object the sentence means; a decision layer accumulates these judgements as
+  evidence, and a state machine decides when to confirm a target and when it was wrong and
+  must be switched. See [docs/online_en.md](docs/online_en.md). **Its decision layer is
+  covered by unit and end-to-end tests, but the system has not yet been run on the real
+  models.**
+- **The baseline** (below): a general vision-language model picks tracks from numbered frames.
+
+Neither needs training.
+
+## The online system
+
+| Part | What it does | Code |
+|---|---|---|
+| Tracking | SAM 3 follows every object of the referred kind, strictly frame by frame | `rvos.streaming` |
+| Judge | Sa2VA, shown 5 frames between frame 0 and now, returns a mask on the current frame | `rvos.sa2va_judge` |
+| Evidence and state machine | masks become votes for tracks by coverage; evidence accumulates; undecided / tentative / confirmed; switches; hidden targets kept; event triggers; judge-mask fallback | `rvos.online` |
+| Motion and position memory | position, size, displacement and time in view of every track, camera motion removed | `rvos.archive`, `rvos.camera` |
+| Online measures | identity accuracy, time to confirm, switches, recovery after an injected fault | `rvos.online_metrics` |
+
+Only SAM 3 and Sa2VA need a GPU. Once each has been run and its results cached, evaluation,
+ablations, tuning and rendering run on a CPU. Why caching keeps the setting online is
+explained in [docs/online_en.md](docs/online_en.md).
+
+## The baseline
 
 Every instance of the referred kind of object is kept as an explicit, numbered
 track, and a vision-language model is asked which tracks the sentence means.
@@ -31,7 +54,7 @@ Both models are used frozen; nothing is trained.
 The pipeline is strictly causal: `rvos.streaming` drives SAM 3 one frame at a
 time and exposes only the newest frame to it.
 
-## Results
+## Results of the baseline
 
 MeViS `valid_u`, a random sample of 150 of its 907 expressions (seed 0):
 
@@ -115,18 +138,33 @@ python scripts/track_instances.py \
 ```
 scripts/       command-line entry points and setup scripts
 src/rvos/
+    online system
+    online.py         context frames, votes, evidence, state machine, variants
+    online_metrics.py online measures
+    sa2va_judge.py    the Sa2VA judge
+    caches.py         cached tracks and judge answers
+    archive.py        track archive (motion and position memory)
+    camera.py         camera motion estimation
+    tracking
     association.py    matching detections to tracks
     sam3_model.py     SAM 3 with that matching step swapped in
     streaming.py      frame-by-frame driver for SAM 3
+    instances.py      the instances of one frame
+    baseline
     language.py       prompts for the vision-language model, and reading its answers
     referring.py      the baseline pipeline
+    evaluation.py     evaluation of the baseline
+    rendering.py      annotated videos of the baseline
+    shared
     metrics.py        J and F
-    mevis.py          reading a MeViS split
-    evaluation.py     scores and upper bound of an expression, and summaries
-    rendering.py      annotated videos
+    scoring.py        per-frame scores, hindsight-best tracks
+    mevis.py          reading a MeViS split, choosing expressions
+    cli.py            expression-selection options shared by scripts
+    frames.py         reading a directory of frames
+    rle.py            run-length encoding of masks
     video_io.py       reading and writing video
     visualization.py  drawing tracks on frames
-tests/         unit tests
+tests/         unit tests (test_online*.py and others need no GPU)
 docs/          documentation
 ```
 

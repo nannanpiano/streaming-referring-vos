@@ -9,6 +9,7 @@ Expected layout of the split directory (as produced by
 """
 
 import json
+import random
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -98,3 +99,40 @@ class MevisSplit:
                     if rle is not None:
                         return tuple(rle["size"])
         raise ValueError(f"no annotated object in video {video_id}")
+
+
+def select_expressions(
+    split: MevisSplit,
+    max_videos: int | None = None,
+    per_video: int | None = None,
+    sample: int | None = None,
+    seed: int = 0,
+) -> list[Expression]:
+    """The expressions an experiment runs on, chosen the same way by every script.
+
+    Args:
+        max_videos: use only the first N videos.
+        per_video: use only N expressions of each video, spread evenly over
+            its list. MeViS lists a video's no-target expressions last, so this
+            over-represents them; prefer `sample`.
+        sample: then keep N of the expressions at random, which keeps the
+            split's mix of kinds of sentence.
+        seed: seed of the random draw.
+    """
+    chosen = []
+    for video_id in split.video_ids()[:max_videos]:
+        expressions = split.expressions(video_id)
+        if per_video is not None and per_video < len(expressions):
+            indices = np.linspace(0, len(expressions) - 1, per_video).round().astype(int)
+            expressions = [expressions[i] for i in indices]
+        chosen.extend(expressions)
+    if sample is not None and sample < len(chosen):
+        # Sample positions, not expressions, so that the run keeps the split's order.
+        positions = sorted(random.Random(seed).sample(range(len(chosen)), sample))
+        chosen = [chosen[i] for i in positions]
+    return chosen
+
+
+def expression_key(expression: Expression) -> str:
+    """A file-name-safe key for an expression: `<video_id>_<expression_id>`."""
+    return f"{expression.video_id}_{expression.expression_id}"

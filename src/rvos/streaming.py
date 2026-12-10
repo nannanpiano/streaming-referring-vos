@@ -1,13 +1,13 @@
 """Frame-by-frame detection and tracking of every instance of a noun phrase."""
 
 import copy
-from dataclasses import dataclass
 
 import numpy as np
 import torch
 from PIL import Image
 from sam3.model.io_utils import load_resource_as_video_frames
 
+from rvos.instances import FrameInstances
 from rvos.sam3_model import Sam3InstanceModel
 
 # Entries of SAM 3's inference state that hold one value per frame, with the
@@ -20,21 +20,6 @@ _PER_FRAME_STATE = {
     "per_frame_geometric_prompt": None,
     "per_frame_cur_step": 0,
 }
-
-
-@dataclass(frozen=True)
-class FrameInstances:
-    """The instances visible on one frame."""
-
-    frame_index: int
-    # (K,) persistent track ids.
-    track_ids: np.ndarray
-    # (K, H, W) boolean masks at the resolution of the input frame.
-    masks: np.ndarray
-    # (K,) detection score each track had on the frame it was first seen.
-    birth_scores: np.ndarray
-    # (K,) the tracker's confidence that the object is present on this frame.
-    presence_scores: np.ndarray
 
 
 class InstanceTracker:

@@ -4,6 +4,9 @@
 /data/
 /outputs/
 /logs/
+/cache/
+/results/
+/videos/
 
 # Python
 __pycache__/

@@ -11,8 +11,13 @@ and asks a vision-language model which tracks the sentence refers to:
    Until a question shown more than one frame has been answered, an empty
    answer is not trusted, and every candidate is output.
 
-Nothing here accumulates evidence, filters what the tracker remembers, or
-detects mistakes; each answer of the language model simply replaces the last.
+With `track_facts` set, the language model is also given what the track
+archive (`rvos.archive`) has measured about every track since it was first
+seen: where it is, how far and which way it moved, how long it has been
+visible. The frames show the last moments; the facts cover the whole stream.
+
+Nothing here accumulates the language model's answers, filters what the tracker
+remembers, or detects mistakes; each answer simply replaces the last.
 """
 
 from collections import deque
@@ -22,9 +27,12 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from rvos.archive import TrackArchive, describe
+from rvos.camera import CameraMotionEstimator
+from rvos.instances import FrameInstances
 from rvos.language import VisionLanguageModel, propose_phrase, select_tracks
 from rvos.sam3_model import Sam3InstanceModel
-from rvos.streaming import FrameInstances, InstanceTracker
+from rvos.streaming import InstanceTracker
 from rvos.visualization import draw_marks
 
 # Phrase given to the detector if the language model returns nothing usable.
@@ -47,6 +55,13 @@ class ReferringConfig:
     # which object a sentence about motion refers to. If the language model names
     # no track then, output every candidate until the next question, not nothing.
     all_candidates_if_first_answer_empty: bool = True
+    # Give the language model the track archive's measurements as text. The
+    # candidates are then every track seen on at least `min_track_frames`
+    # frames, or in the frames shown, not only those in the frames shown.
+    track_facts: bool = False
+    # Frames over which the archive measures recent motion.
+    facts_window: int = 16
+    min_track_frames: int = 3
 
 
 @dataclass(frozen=True)
@@ -61,6 +76,8 @@ class Judgement:
     # Its answer as text, and the track ids read from it.
     answer: str
     selected_ids: tuple[int, ...]
+    # The track archive's measurements it was given, if any.
+    facts: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,17 +109,26 @@ class ReferringSegmenter:
         vlm: VisionLanguageModel,
         sentence: str,
         config: ReferringConfig | None = None,
+        phrase: str | None = None,
     ):
+        """
+        Args:
+            phrase: noun phrase to give the detector. If None, the language
+                model proposes one on the first frame. Fixing it lets two
+                language models be compared on the same tracks.
+        """
         self.model = model
         self.vlm = vlm
         self.sentence = sentence
         self.config = config or ReferringConfig()
         # The noun phrase given to the detector, known after the first frame.
-        self.phrase: str | None = None
+        self.phrase: str | None = phrase
 
         self._tracker: InstanceTracker | None = None
         # The tracks named last; None while every candidate is to be output.
         self._selected: tuple[int, ...] | None = ()
+        self._camera = CameraMotionEstimator() if self.config.track_facts else None
+        self._archive = TrackArchive(window=self.config.facts_window)
         span = self.config.context_stride * (self.config.context_frames - 1) + 1
         # (frame index, marked frame, track ids on it) for the most recent frames.
         self._recent: deque[tuple[int, Image.Image, list[int]]] = deque(maxlen=span)
@@ -110,11 +136,15 @@ class ReferringSegmenter:
     def step(self, frame: Image.Image) -> ReferringResult:
         """Process the next frame of the stream."""
         if self._tracker is None:
-            small = _shrink(frame, self.config.context_max_side)
-            self.phrase = propose_phrase(self.vlm, small, self.sentence) or FALLBACK_PHRASE
+            if self.phrase is None:
+                small = _shrink(frame, self.config.context_max_side)
+                self.phrase = propose_phrase(self.vlm, small, self.sentence) or FALLBACK_PHRASE
             self._tracker = InstanceTracker(self.model, self.phrase)
 
         instances = self._tracker.step(frame)
+        if self._camera is not None:
+            motion = self._camera.step(np.asarray(frame), instances.masks)
+            self._archive.update(instances, motion)
         marked = _marked_frame(
             frame, instances, self.config.context_max_side, self.config.label_placement
         )
@@ -147,9 +177,20 @@ class ReferringSegmenter:
         # Walk back from the newest frame in steps of the stride, then restore time order.
         shown = list(self._recent)[::-1][:: self.config.context_stride][::-1]
         frames = [frame for _, frame, _ in shown]
-        candidate_ids = sorted({i for _, _, ids in shown for i in ids})
+        candidates = {i for _, _, ids in shown for i in ids}
+        facts = ""
+        if self.config.track_facts:
+            candidates |= {
+                track_id
+                for track_id in self._archive.track_ids
+                if self._archive.facts(track_id).frames_visible >= self.config.min_track_frames
+            }
+            facts = describe(self._archive, sorted(candidates))
+        candidate_ids = sorted(candidates)
         if candidate_ids:
-            selected, answer = select_tracks(self.vlm, frames, self.sentence, candidate_ids)
+            selected, answer = select_tracks(
+                self.vlm, frames, self.sentence, candidate_ids, facts=facts
+            )
         else:
             # Nothing is being tracked, so there is nothing to ask about.
             selected, answer = [], ""
@@ -159,6 +200,7 @@ class ReferringSegmenter:
             candidate_ids=candidate_ids,
             answer=answer,
             selected_ids=tuple(selected),
+            facts=facts,
         )
 
 

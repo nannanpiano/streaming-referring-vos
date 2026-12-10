@@ -16,18 +16,22 @@ streaming method cannot know, on the early frames, what only later frames
 show, so `summarise` also reports the scores by part of the video.
 """
 
+from __future__ import annotations
+
 import time
-from collections import defaultdict
 from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
-import pycocotools.mask as mask_utils
-import torch
 
+from rvos import rle
 from rvos.metrics import boundary_accuracy, region_similarity
 from rvos.mevis import Expression, MevisSplit
-from rvos.referring import ReferringSegmenter
+from rvos.scoring import best_track_ids
 from rvos.video_io import iter_frames
+
+if TYPE_CHECKING:
+    from rvos.referring import ReferringSegmenter
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,8 @@ def score_expression(
     segmenter: ReferringSegmenter, split: MevisSplit, expression: Expression
 ) -> ExpressionScore:
     """Run a fresh segmenter over the expression's video and score it."""
+    import torch
+
     object_masks = split.object_masks(expression)
     target_masks = split.target_masks(expression)
 
@@ -91,29 +97,30 @@ def score_expression(
     selections = []
     for frame in iter_frames(split.frames_dir(expression.video_id)):
         result = segmenter.step(frame)
-        predictions.append(_encode(result.mask))
+        predictions.append(rle.encode(result.mask))
         tracks.append(
             {
-                int(track_id): _encode(mask)
+                int(track_id): rle.encode(mask)
                 for track_id, mask in zip(result.instances.track_ids, result.instances.masks)
             }
         )
         if result.judgement is not None:
             selections.append([result.frame_index, list(result.judgement.selected_ids)])
-    torch.cuda.synchronize()
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
     seconds = time.perf_counter() - start
 
-    best_track_ids = _best_tracks(tracks, object_masks)
+    best_ids = best_track_ids(tracks, object_masks)
     j, f, bound_j, bound_f = [], [], [], []
     for t, target in enumerate(target_masks):
-        prediction = _decode(predictions[t])
+        prediction = rle.decode(predictions[t])
         j.append(region_similarity(prediction, target))
         f.append(boundary_accuracy(prediction, target))
 
         best = np.zeros_like(target)
-        for track_id in best_track_ids:
+        for track_id in best_ids:
             if track_id in tracks[t]:
-                best |= _decode(tracks[t][track_id])
+                best |= rle.decode(tracks[t][track_id])
         bound_j.append(region_similarity(best, target))
         bound_f.append(boundary_accuracy(best, target))
 
@@ -128,7 +135,7 @@ def score_expression(
         f=float(np.mean(f)),
         upper_bound_j=float(np.mean(bound_j)),
         upper_bound_f=float(np.mean(bound_f)),
-        upper_bound_track_ids=best_track_ids,
+        upper_bound_track_ids=best_ids,
         track_ids=sorted({track_id for frame_tracks in tracks for track_id in frame_tracks}),
         selections=selections,
         seconds=seconds,
@@ -169,29 +176,3 @@ def _mean_scores(group: list[ExpressionScore]) -> dict:
         "questions": len(answers),
         "answers_right": mean(answers) if answers else None,
     }
-
-
-def _best_tracks(tracks: list[dict], object_masks: dict[int, list[np.ndarray]]) -> list[int]:
-    """For each annotated object, the track that overlaps it most over the video."""
-    best = []
-    for masks in object_masks.values():
-        total_iou = defaultdict(float)
-        for t, target in enumerate(masks):
-            if not target.any():
-                continue
-            for track_id, encoded in tracks[t].items():
-                total_iou[track_id] += region_similarity(_decode(encoded), target)
-        if total_iou:
-            track_id = max(total_iou, key=total_iou.get)
-            if total_iou[track_id] > 0 and track_id not in best:
-                best.append(track_id)
-    return best
-
-
-def _encode(mask: np.ndarray) -> dict:
-    """Run-length encode a boolean mask, to keep a whole video's masks in memory."""
-    return mask_utils.encode(np.asfortranarray(mask.astype(np.uint8)))
-
-
-def _decode(encoded: dict) -> np.ndarray:
-    return mask_utils.decode(encoded).astype(bool)

@@ -5,7 +5,7 @@ import colorsys
 import cv2
 import numpy as np
 
-from rvos.streaming import FrameInstances
+from rvos.instances import FrameInstances
 
 # Where `draw_marks` can put the number of a track.
 LABEL_PLACEMENTS = ("beside", "center")
@@ -92,6 +92,22 @@ def draw_selection(
             color = np.array(track_color(int(track_id)), dtype=np.float32)
             canvas[mask] = (1 - alpha) * canvas[mask] + alpha * color
     return draw_marks(canvas, instances)
+
+
+def draw_trails(frame: np.ndarray, trails: dict[int, np.ndarray], thickness: int = 2) -> np.ndarray:
+    """Draw each track's recent path, given as points in this frame's coordinates.
+
+    The newest point gets a dot, so that a track that did not move shows as a dot alone.
+    """
+    canvas = frame.copy()
+    for track_id, points in trails.items():
+        if len(points) == 0:
+            continue
+        color = track_color(int(track_id))
+        polyline = np.round(points).astype(np.int32).reshape(-1, 1, 2)
+        cv2.polylines(canvas, [polyline], isClosed=False, color=color, thickness=thickness)
+        cv2.circle(canvas, tuple(int(v) for v in polyline[-1, 0]), 2 * thickness + 1, color, -1)
+    return canvas
 
 
 def draw_outline(

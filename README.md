@@ -4,9 +4,26 @@
 
 给定一句自然语言和一段逐帧到达的视频，在每一帧上分割出这句话所指的目标，并且不能使用未来帧。
 
-**当前状态：** 开发中。仓库里目前是一个不需要训练的基线，以及评测和查看它的工具。随时间累积证据、筛选追踪器的记忆、发现并纠正错误，这三部分都还没有实现。
+**当前状态：** 开发中。仓库里有两套系统：
 
-## 基线的做法
+- **在线系统**（新）：SAM 3 跟住所有同类物体，专门训练过指代分割的 Sa2VA 作"裁判"在已到达的帧上反复判断句子指的是谁，决策层把多次判断累积成证据，由状态机决定何时确认、何时发现跟错并换人。运行方法见 [docs/online.md](docs/online.md)。**这套系统的决策层已有完整的单元测试和端到端测试，但还没有在真实模型上运行过。**
+- **基线**（下文）：用通用视觉语言模型从带编号的画面里挑轨迹。
+
+两套系统都不需要训练。
+
+## 在线系统
+
+| 组成 | 做什么 | 代码 |
+|---|---|---|
+| 跟踪 | SAM 3 严格逐帧跟住所有同类物体 | `rvos.streaming` |
+| 裁判 | Sa2VA 只看第 0 帧到当前帧之间的 5 帧，给出当前帧的掩码 | `rvos.sa2va_judge` |
+| 证据与状态机 | 掩码按覆盖比例变成对轨迹的投票；累积证据；未确认 / 暂定 / 确认；换人；遮挡时保留；事件触发；裁判掩码兜底 | `rvos.online` |
+| 运动与位置记忆 | 每条轨迹的位置、大小、位移、可见时长，扣除镜头运动 | `rvos.archive`、`rvos.camera` |
+| 在线指标 | 身份准确率、确认时间、换人次数、错误注入后的恢复 | `rvos.online_metrics` |
+
+只有 SAM 3 和 Sa2VA 需要 GPU。两者各跑一遍、结果缓存下来之后，评测、消融、调参和渲染展示视频都只用 CPU。缓存不违反在线约束，原因见 [docs/online.md](docs/online.md)。
+
+## 基线
 
 把句子所指的那一类物体的每个实例都作为一条带编号的轨迹保留下来，再让视觉语言模型判断句子指的是哪几条。两个模型都是冻结的，没有任何训练。
 
@@ -17,7 +34,7 @@
 
 整个流程是严格因果的：`rvos.streaming` 每次只把最新的一帧交给 SAM 3，其他帧它读不到。
 
-## 结果
+## 基线的结果
 
 MeViS `valid_u`，从 907 条语句中随机抽取 150 条（随机种子 0）：
 
@@ -90,18 +107,33 @@ python scripts/track_instances.py \
 ```
 scripts/       命令行入口和环境脚本
 src/rvos/
+    在线系统
+    online.py         挑帧、投票、证据、状态机、对比组设置
+    online_metrics.py 在线指标
+    sa2va_judge.py    Sa2VA 裁判
+    caches.py         轨迹和裁判结果的缓存
+    archive.py        轨迹档案（运动、位置记忆）
+    camera.py         镜头运动估计
+    跟踪
     association.py    检测结果与轨迹的匹配
     sam3_model.py     换上了上述匹配步骤的 SAM 3
     streaming.py      逐帧驱动 SAM 3
+    instances.py      一帧里的实例
+    基线
     language.py       给视觉语言模型的提示词，以及对其回答的解析
     referring.py      基线流程
+    evaluation.py     基线的评测
+    rendering.py      基线的讲解视频
+    通用
     metrics.py        J 和 F
-    mevis.py          读取 MeViS 数据
-    evaluation.py     每条语句的分数与上限，以及汇总
-    rendering.py      带标注的视频
+    scoring.py        逐帧分数、事后最吻合的轨迹
+    mevis.py          读取 MeViS 数据、挑选语句
+    cli.py            脚本共用的语句选择参数
+    frames.py         读取帧目录
+    rle.py            掩码的游程编码
     video_io.py       视频读写
     visualization.py  在画面上绘制轨迹
-tests/         单元测试
+tests/         单元测试（test_online*.py 等不需要 GPU）
 docs/          文档
 ```
 

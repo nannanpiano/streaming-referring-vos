@@ -67,6 +67,7 @@ def render_expression(
                     "candidate_ids": result.judgement.candidate_ids,
                     "answer": result.judgement.answer,
                     "selected_ids": list(result.judgement.selected_ids),
+                    "facts": result.judgement.facts,
                 }
                 if questions_dir is not None:
                     path = Path(questions_dir) / f"frame_{result.frame_index:04d}.jpg"
